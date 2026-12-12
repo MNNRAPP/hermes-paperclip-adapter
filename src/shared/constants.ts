@@ -80,8 +80,14 @@ export const MODEL_PREFIX_PROVIDER_HINTS: [string, string][] = [
   ["huggingface/", "huggingface"],
 ];
 
-/** Regex to extract session ID from Hermes CLI output. */
-export const SESSION_ID_REGEX = /session[_ ](?:id|saved)[:\s]+([a-zA-Z0-9_-]+)/i;
+/**
+ * Shape of the session ids the Hermes CLI mints (`YYYYMMDD_HHMMSS_<6 hex>`).
+ * Anything else in a `session_id:` line was not written by the CLI.
+ */
+export const HERMES_SESSION_ID_REGEX = /^\d{8}_\d{6}_[0-9a-f]{6}$/;
+
+/** The `session_id: <id>` trailer Hermes prints after the reply. */
+export const SESSION_TRAILER_REGEX = /^session_id:[ \t]*(\S+)[ \t]*$/;
 
 /** Regex to extract token usage from Hermes output. */
 export const TOKEN_USAGE_REGEX =

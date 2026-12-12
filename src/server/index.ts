@@ -12,9 +12,12 @@ export {
 } from "./skills.js";
 
 import type { AdapterSessionCodec } from "@paperclipai/adapter-utils";
+import { HERMES_SESSION_ID_REGEX } from "../shared/constants.js";
 
-function readNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+function readSessionId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return HERMES_SESSION_ID_REGEX.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -28,21 +31,21 @@ export const sessionCodec: AdapterSessionCodec = {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
     const record = raw as Record<string, unknown>;
     const sessionId =
-      readNonEmptyString(record.sessionId) ??
-      readNonEmptyString(record.session_id);
+      readSessionId(record.sessionId) ??
+      readSessionId(record.session_id);
     if (!sessionId) return null;
     return { sessionId };
   },
   serialize(params: Record<string, unknown> | null) {
     if (!params) return null;
     const sessionId =
-      readNonEmptyString(params.sessionId) ??
-      readNonEmptyString(params.session_id);
+      readSessionId(params.sessionId) ??
+      readSessionId(params.session_id);
     if (!sessionId) return null;
     return { sessionId };
   },
   getDisplayId(params: Record<string, unknown> | null) {
     if (!params) return null;
-    return readNonEmptyString(params.sessionId) ?? readNonEmptyString(params.session_id);
+    return readSessionId(params.sessionId) ?? readSessionId(params.session_id);
   },
 };

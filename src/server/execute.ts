@@ -37,6 +37,8 @@ import {
   DEFAULT_GRACE_SEC,
   DEFAULT_MODEL,
   VALID_PROVIDERS,
+  HERMES_SESSION_ID_REGEX,
+  SESSION_TRAILER_REGEX,
 } from "../shared/constants.js";
 
 import {
@@ -192,12 +194,6 @@ function buildPrompt(
 // Output parsing
 // ---------------------------------------------------------------------------
 
-/** Regex to extract session ID from Hermes quiet-mode output: "session_id: <id>" */
-const SESSION_ID_REGEX = /^session_id:\s*(\S+)/m;
-
-/** Regex for legacy session output format */
-const SESSION_ID_REGEX_LEGACY = /session[_ ](?:id|saved)[:\s]+([a-zA-Z0-9_-]+)/i;
-
 /** Regex to extract token usage from Hermes output. */
 const TOKEN_USAGE_REGEX =
   /tokens?[:\s]+(\d+)\s*(?:input|in)\b.*?(\d+)\s*(?:output|out)\b/i;
@@ -246,34 +242,55 @@ function cleanResponse(raw: string): string {
 // Output parsing
 // ---------------------------------------------------------------------------
 
-function parseHermesOutput(stdout: string, stderr: string): ParsedOutput {
+function isHermesSessionId(value: unknown): value is string {
+  return typeof value === "string" && HERMES_SESSION_ID_REGEX.test(value);
+}
+
+function trailerId(line: string | undefined): string | undefined {
+  const id = line?.trim().match(SESSION_TRAILER_REGEX)?.[1];
+  return isHermesSessionId(id) ? id : undefined;
+}
+
+/**
+ * Hermes prints the model reply first and then `session_id: <id>` — on
+ * stderr in current releases, at the end of stdout in older ones. The reply
+ * can contain any text the model was asked to print, so only the trailer
+ * written after it is trusted:
+ *   - stderr: the last `session_id:` line (the reply is never on stderr);
+ *   - stdout: only the final non-empty line, and only when no stderr trailer
+ *     exists and the process exited cleanly, so a reply cut off before the
+ *     CLI wrote its trailer cannot stand in for it.
+ */
+function extractSessionId(
+  stdout: string,
+  stderr: string,
+  exitedCleanly: boolean,
+): string | undefined {
+  const stderrLines = stderr.split(/\r?\n/);
+  for (let i = stderrLines.length - 1; i >= 0; i--) {
+    if (SESSION_TRAILER_REGEX.test(stderrLines[i].trim())) {
+      return trailerId(stderrLines[i]);
+    }
+  }
+
+  if (!exitedCleanly) return undefined;
+  const stdoutLines = stdout.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  return trailerId(stdoutLines[stdoutLines.length - 1]);
+}
+
+function parseHermesOutput(
+  stdout: string,
+  stderr: string,
+  exitedCleanly: boolean,
+): ParsedOutput {
   const combined = stdout + "\n" + stderr;
   const result: ParsedOutput = {};
 
-  // In quiet mode, Hermes outputs:
-  //   <response text>
-  //
-  //   session_id: <id>
-  const sessionMatch = stdout.match(SESSION_ID_REGEX);
-  if (sessionMatch?.[1]) {
-    result.sessionId = sessionMatch?.[1] ?? null;
-    // The response is everything before the session_id line
-    const sessionLineIdx = stdout.lastIndexOf("\nsession_id:");
-    if (sessionLineIdx > 0) {
-      result.response = cleanResponse(stdout.slice(0, sessionLineIdx));
-    }
-  } else {
-    // Legacy format (non-quiet mode)
-    const legacyMatch = combined.match(SESSION_ID_REGEX_LEGACY);
-    if (legacyMatch?.[1]) {
-      result.sessionId = legacyMatch?.[1] ?? null;
-    }
-    // In non-quiet mode, extract clean response from stdout by
-    // filtering out tool lines, system messages, and noise
-    const cleaned = cleanResponse(stdout);
-    if (cleaned.length > 0) {
-      result.response = cleaned;
-    }
+  result.sessionId = extractSessionId(stdout, stderr, exitedCleanly);
+
+  const cleaned = cleanResponse(stdout);
+  if (cleaned.length > 0) {
+    result.response = cleaned;
   }
 
   // Extract token usage
@@ -397,9 +414,9 @@ export async function execute(
   args.push("--yolo");
 
   // Session resume
-  const prevSessionId = cfgString(
-    (ctx.runtime?.sessionParams as Record<string, unknown> | null)?.sessionId,
-  );
+  const storedSessionId = (ctx.runtime?.sessionParams as Record<string, unknown> | null)
+    ?.sessionId;
+  const prevSessionId = isHermesSessionId(storedSessionId) ? storedSessionId : undefined;
   if (persistSession && prevSessionId) {
     args.push("--resume", prevSessionId);
   }
@@ -479,7 +496,11 @@ export async function execute(
   });
 
   // ── Parse output ───────────────────────────────────────────────────────
-  const parsed = parseHermesOutput(result.stdout || "", result.stderr || "");
+  const parsed = parseHermesOutput(
+    result.stdout || "",
+    result.stderr || "",
+    result.exitCode === 0 && !result.timedOut,
+  );
 
   await ctx.onLog(
     "stdout",
