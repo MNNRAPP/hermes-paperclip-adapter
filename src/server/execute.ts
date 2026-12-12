@@ -44,6 +44,12 @@ import {
   resolveProvider,
 } from "./detect-model.js";
 
+import {
+  filterConfigEnv,
+  maskUninheritedHostEnv,
+  sanitizeInheritedEnv,
+} from "./env.js";
+
 // ---------------------------------------------------------------------------
 // Config helpers
 // ---------------------------------------------------------------------------
@@ -409,21 +415,19 @@ export async function execute(
   }
 
   // ── Build environment ──────────────────────────────────────────────────
+  // Paperclip runtime values are applied last so neither the host nor the
+  // adapter config can supply them; the run-scoped token is the only API key.
   const env: Record<string, string> = {
-    ...(process.env as Record<string, string>),
+    ...sanitizeInheritedEnv(process.env),
+    ...filterConfigEnv(config.env),
     ...buildPaperclipEnv(ctx.agent),
   };
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
-  if ((ctx as any).authToken && !env.PAPERCLIP_API_KEY)
-    env.PAPERCLIP_API_KEY = (ctx as any).authToken;
+  const authToken = cfgString((ctx as { authToken?: unknown }).authToken);
+  if (authToken) env.PAPERCLIP_API_KEY = authToken;
   const taskId = cfgString(ctx.config?.taskId);
   if (taskId) env.PAPERCLIP_TASK_ID = taskId;
-
-  const userEnv = config.env as Record<string, string> | undefined;
-  if (userEnv && typeof userEnv === "object") {
-    Object.assign(env, userEnv);
-  }
 
   // ── Resolve working directory ──────────────────────────────────────────
   const cwd =
@@ -472,7 +476,7 @@ export async function execute(
 
   const result = await runChildProcess(ctx.runId, hermesCmd, args, {
     cwd,
-    env,
+    env: maskUninheritedHostEnv(env) as Record<string, string>,
     timeoutSec,
     graceSec,
     onLog: wrappedOnLog,
