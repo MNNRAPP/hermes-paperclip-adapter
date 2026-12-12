@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 
 import { HERMES_CLI, DEFAULT_MODEL, ADAPTER_TYPE, VALID_PROVIDERS } from "../shared/constants.js";
 import { detectModel, resolveProvider, inferProviderFromModel } from "./detect-model.js";
+import { sanitizeInheritedEnv } from "./env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -32,7 +33,10 @@ async function checkCliInstalled(
 ): Promise<AdapterEnvironmentCheck | null> {
   try {
     // Try to run the command to see if it exists
-    await execFileAsync(command, ["--version"], { timeout: 10_000 });
+    await execFileAsync(command, ["--version"], {
+      timeout: 10_000,
+      env: sanitizeInheritedEnv(process.env),
+    });
     return null; // OK — it ran successfully
   } catch (err: unknown) {
     const e = err as NodeJS.ErrnoException;
@@ -56,6 +60,7 @@ async function checkCliVersion(
   try {
     const { stdout } = await execFileAsync(command, ["--version"], {
       timeout: 10_000,
+      env: sanitizeInheritedEnv(process.env),
     });
     const version = stdout.trim();
     if (version) {
@@ -85,6 +90,7 @@ async function checkPython(): Promise<AdapterEnvironmentCheck | null> {
   try {
     const { stdout } = await execFileAsync("python3", ["--version"], {
       timeout: 5_000,
+      env: sanitizeInheritedEnv(process.env),
     });
     const version = stdout.trim();
     const match = version.match(/(\d+)\.(\d+)/);
