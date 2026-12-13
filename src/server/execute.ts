@@ -125,9 +125,9 @@ Address the comment, POST a reply if needed, then continue working.
 
 function buildPrompt(
   ctx: AdapterExecutionContext,
-  config: Record<string, unknown>,
+  savedConfig: Record<string, unknown>,
 ): string {
-  const template = cfgString(config.promptTemplate) || DEFAULT_PROMPT_TEMPLATE;
+  const template = cfgString(savedConfig.promptTemplate) || DEFAULT_PROMPT_TEMPLATE;
 
   const taskId = cfgString(ctx.config?.taskId);
   const taskTitle = cfgString(ctx.config?.taskTitle) || "";
@@ -140,7 +140,7 @@ function buildPrompt(
 
   // Build API URL — ensure it has the /api path
   let paperclipApiUrl =
-    cfgString(config.paperclipApiUrl) ||
+    cfgString(savedConfig.paperclipApiUrl) ||
     process.env.PAPERCLIP_API_URL ||
     "http://127.0.0.1:3100/api";
   // Ensure /api suffix
@@ -313,15 +313,24 @@ export async function execute(
   ctx: AdapterExecutionContext,
 ): Promise<AdapterExecutionResult> {
   const config = (ctx.config ?? ctx.agent?.adapterConfig ?? {}) as Record<string, unknown>;
+  // ctx.config has per-issue assignee overrides merged over the agent config.
+  // Anything that controls the spawned process, its environment, its tools,
+  // its prompt, or where it sends the run token must come from the saved
+  // agent config only, so an issue editor cannot set it.
+  const rawSaved = ctx.agent?.adapterConfig;
+  const savedConfig = (
+    rawSaved && typeof rawSaved === "object" && !Array.isArray(rawSaved) ? rawSaved : {}
+  ) as Record<string, unknown>;
 
   // ── Resolve configuration ──────────────────────────────────────────────
-  const hermesCmd = cfgString(config.hermesCommand) || HERMES_CLI;
+  const hermesCmd = cfgString(savedConfig.hermesCommand) || HERMES_CLI;
   const model = cfgString(config.model) || DEFAULT_MODEL;
   const timeoutSec = cfgNumber(config.timeoutSec) || DEFAULT_TIMEOUT_SEC;
   const graceSec = cfgNumber(config.graceSec) || DEFAULT_GRACE_SEC;
   const maxTurns = cfgNumber(config.maxTurnsPerRun);
-  const toolsets = cfgString(config.toolsets) || cfgStringArray(config.enabledToolsets)?.join(",");
-  const extraArgs = cfgStringArray(config.extraArgs);
+  const toolsets =
+    cfgString(savedConfig.toolsets) || cfgStringArray(savedConfig.enabledToolsets)?.join(",");
+  const extraArgs = cfgStringArray(savedConfig.extraArgs);
   const persistSession = cfgBoolean(config.persistSession) !== false;
   const worktreeMode = cfgBoolean(config.worktreeMode) === true;
   const checkpoints = cfgBoolean(config.checkpoints) === true;
@@ -355,7 +364,7 @@ export async function execute(
   });
 
   // ── Build prompt ───────────────────────────────────────────────────────
-  const prompt = buildPrompt(ctx, config);
+  const prompt = buildPrompt(ctx, savedConfig);
 
   // ── Build command args ─────────────────────────────────────────────────
   // Use -Q (quiet) to get clean output: just response + session_id line
@@ -415,19 +424,22 @@ export async function execute(
   };
 
   if (ctx.runId) env.PAPERCLIP_RUN_ID = ctx.runId;
-  if ((ctx as any).authToken && !env.PAPERCLIP_API_KEY)
-    env.PAPERCLIP_API_KEY = (ctx as any).authToken;
   const taskId = cfgString(ctx.config?.taskId);
   if (taskId) env.PAPERCLIP_TASK_ID = taskId;
 
-  const userEnv = config.env as Record<string, string> | undefined;
-  if (userEnv && typeof userEnv === "object") {
-    Object.assign(env, userEnv);
+  const userEnv = savedConfig.env;
+  if (userEnv && typeof userEnv === "object" && !Array.isArray(userEnv)) {
+    for (const [key, value] of Object.entries(userEnv as Record<string, unknown>)) {
+      if (typeof value === "string") env[key] = value;
+    }
   }
+
+  // The heartbeat run token always wins over any configured key.
+  if (ctx.authToken) env.PAPERCLIP_API_KEY = ctx.authToken;
 
   // ── Resolve working directory ──────────────────────────────────────────
   const cwd =
-    cfgString(config.cwd) || cfgString(ctx.config?.workspaceDir) || ".";
+    cfgString(savedConfig.cwd) || cfgString(savedConfig.workspaceDir) || ".";
   try {
     await ensureAbsoluteDirectory(cwd);
   } catch {
